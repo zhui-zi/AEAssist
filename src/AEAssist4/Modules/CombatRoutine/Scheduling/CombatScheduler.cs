@@ -2147,6 +2147,24 @@ public sealed class CombatScheduler
         var frozen = decision.FrozenAction ?? decision.PrioritySource?.Frozen ?? host.Freeze(intent, frame);
         if (frozen.ErrorCode != ContractErrorCode.None || frozen.Target is null)
             return Fail(frozen.ErrorCode, intent);
+        // A queued attack can outlive the frame in which its target was selected.
+        ulong? targetObjectId = frozen.Target.Value.Kind == ResolvedActionTargetKind.ObjectId
+            ? frozen.Target.Value.ObjectId
+            : null;
+        var isHostileTarget = false;
+        if (targetObjectId is { } enemyId && enemyId != state.ActorId
+            && FrameQuery.TryFindEntity(in frame, enemyId, out var enemy))
+        {
+            isHostileTarget = enemy.IsHostile == true;
+            if (enemy.IsInvincible && !intent.AllowInvincibleTarget
+                && (decision.Source is DecisionSource.Resolver or DecisionSource.Pull or DecisionSource.Plan
+                    || decision.PrioritySource?.SourceKind is InvocationKind.Resolver or InvocationKind.PriorityRequestSource)
+                && (isHostileTarget || enemy.Category == CombatEntityCategory.Hostile
+                    || enemy.Category == CombatEntityCategory.Friendly
+                        && rotation?.ActionCatalog.TryGetEntry(intent.ActionKey, out var entry) == true
+                        && entry.TargetCompatibility == ActionTargetCompatibility.Hostile))
+                return Fail(ContractErrorCode.TargetUnavailable, intent);
+        }
         // ACR 输出突进不经过机制预约。冻结后按实际技能与原生充能复核，手动和时间轴请求不受影响。
         if (frame.ReservedDashActionId != 0 && frozen.ActualId == frame.ReservedDashActionId
             && decision.Source is DecisionSource.Resolver or DecisionSource.Pull
@@ -2233,10 +2251,6 @@ public sealed class CombatScheduler
             && ActionConfirmationRules.ShouldConfirmOnLocalDispatch(frozen.ActualId)
             ? ConfirmPolicy.LocalDispatch
             : intent.ConfirmPolicy;
-        // attempt 只保留锁定后的对象 ID；位置目标没有后续事件关联键。
-        ulong? targetObjectId = frozen.Target.Value.Kind == ResolvedActionTargetKind.ObjectId
-            ? frozen.Target.Value.ObjectId
-            : null;
         // 地面目标把锁定下来的坐标一并记账：ObjectId 目标没有位置，报 null。
         var resolvedCastTimeMs = castTimeMs ?? frozen.ExpectedCastTimeMs;
         var queuedHardcastMs = resolvedCastTimeMs;
@@ -2270,8 +2284,6 @@ public sealed class CombatScheduler
             ConfirmPolicy = confirmPolicy,
             ExpectedCastTimeMs = resolvedCastTimeMs
         };
-        var isHostileTarget = targetObjectId is { } enemyId && enemyId != state.ActorId
-            && FrameQuery.TryFindEntity(in frame, enemyId, out var enemy) && enemy.IsHostile == true;
         var fromResolver = decision.Source == DecisionSource.Resolver;
         if (fromResolver)
             RetireMissedOgcd(in attempt, in frame, rotation);

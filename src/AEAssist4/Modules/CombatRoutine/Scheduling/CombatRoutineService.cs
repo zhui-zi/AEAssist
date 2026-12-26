@@ -141,6 +141,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
 
     // 供测试注入停手规则表；为 null 时读取 OnlineDataCenter.NoCastingStatusRules。
     internal Func<NoCastingStatusTable?>? NoCastingStatusRulesOverride { get; set; }
+    internal Func<IReadOnlySet<uint>?>? InvincibleStatusOverride { get; set; }
 
     [ActivatorUtilitiesConstructor]
     public CombatRoutineService(
@@ -271,7 +272,10 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         _targetSelector = targetSelector;
         _targetOutlineController = targetOutlineController ?? new TargetOutlineController(targetOutline);
         _probe = probe;
-        _frames = new CombatFramePublisher(source, new TargetMemory(), rejections: _rejections, settings: configuration.CombatRoutine);
+        _frames = new CombatFramePublisher(source, new TargetMemory(), rejections: _rejections, settings: configuration.CombatRoutine)
+        {
+            InvincibleStatus = () => InvincibleStatusOverride?.Invoke() ?? _onlineData?.InvincibleStatus
+        };
         _enabled = configuration.CombatRoutine.IsEnabled;
     }
 

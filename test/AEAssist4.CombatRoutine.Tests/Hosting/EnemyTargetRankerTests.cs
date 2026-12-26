@@ -3,6 +3,7 @@ using AEAssist4.CombatRoutine.Contracts;
 using AEAssist4.Config;
 using AEAssist4.Framework.MemApi;
 using AEAssist4.Framework.Modules;
+using AEAssist4.Simulation;
 using AEAssist4.TargetSelector;
 using Xunit;
 
@@ -95,35 +96,44 @@ public sealed class EnemyTargetRankerTests
     [Fact]
     public void OnlineStatusRefreshAndRemovalReevaluateCachedAoeAdviceWithinTheThrottleWindow()
     {
-        var frame = Frame([Enemy(11, 1), Enemy(12, 5), Enemy(13, 7)], 11, 12, 13);
-        frame = frame with
-        {
-            Encounter = frame.Encounter with { DutyState = DutyState.InProgress, IsPvp = false },
-            CurrentTarget = new(13),
-            Statuses = new StatusSnapshot[] { new(11, 325, null, 0, null) }
-        };
+        var world = new SimulatedCombatWorld();
+        world.SetHeader(70, 1);
+        world.SetEntities([new(Enemy(11, 1), "Near"), new(Enemy(12, 5), "Mid"), new(Enemy(13, 7), "Far")]);
+        world.SetEnemyList([11, 12, 13]);
+        world.SetEncounter(world.Encounter with { InCombat = true, DutyState = DutyState.InProgress, IsPvp = false });
+        world.SetCurrentTarget(13);
+        var status = new StatusSnapshot(11, 325, null, 0, null);
+        world.SetStatuses([status]);
         IReadOnlySet<uint>? statusIds = null;
+        var publisher = new CombatFramePublisher(world, new TargetMemory()) { InvincibleStatus = () => statusIds };
         var configuration = new Configuration { TargetSelector = new() { Enabled = true, KeepCurrentTarget = true } };
-        var selector = new TargetSelectorService(configuration, Targets, [], () => statusIds);
+        var selector = new TargetSelectorService(configuration, Targets, []);
         var provider = new AoeProvider(11);
 
-        Assert.False(selector.TrySelectTarget(frame, provider, 1, out _, out var advice));
-        Assert.Equal(11UL, advice.ObjectId);
+        Assert.True(publisher.TryPublish(frame =>
+        {
+            Assert.False(selector.TrySelectTarget(frame, provider, 1, out _, out var advice));
+            Assert.Equal(11UL, advice.ObjectId);
+        }));
 
         statusIds = new HashSet<uint> { 325 };
-        frame = frame with { Header = frame.Header with { SampledAtMs = frame.Header.SampledAtMs + 1 } };
-        Assert.False(selector.TrySelectTarget(frame, provider, 1, out _, out advice));
-        Assert.False(advice.IsValid);
-        Assert.Equal(new ulong[] { 11 }, provider.ExcludedIds);
-
-        frame = frame with
+        world.Advance(1);
+        world.SetStatuses([status]);
+        Assert.True(publisher.TryPublish(frame =>
         {
-            Header = frame.Header with { SampledAtMs = frame.Header.SampledAtMs + 1 },
-            Statuses = ReadOnlyMemory<StatusSnapshot>.Empty
-        };
-        Assert.False(selector.TrySelectTarget(frame, provider, 1, out _, out advice));
-        Assert.Equal(11UL, advice.ObjectId);
-        Assert.Empty(provider.ExcludedIds);
+            Assert.False(selector.TrySelectTarget(frame, provider, 1, out _, out var advice));
+            Assert.False(advice.IsValid);
+            Assert.Equal(new ulong[] { 11 }, provider.ExcludedIds);
+        }));
+
+        world.Advance(1);
+        world.SetStatuses([]);
+        Assert.True(publisher.TryPublish(frame =>
+        {
+            Assert.False(selector.TrySelectTarget(frame, provider, 1, out _, out var advice));
+            Assert.Equal(11UL, advice.ObjectId);
+            Assert.Empty(provider.ExcludedIds);
+        }));
     }
 
     [Theory]
@@ -173,23 +183,25 @@ public sealed class EnemyTargetRankerTests
         {
             TargetSelector = new() { Enabled = true, KeepCurrentTarget = true }
         };
-        var selector = new TargetSelectorService(configuration, Targets, [], () =>
-        {
-            invincibleQueries++;
-            return new HashSet<uint> { 325 };
-        });
-
+        var selector = new TargetSelectorService(configuration, Targets, []);
         var friendly = Enemy(11, 2) with { Category = CombatEntityCategory.Friendly, IsHostile = false, InCombat = false };
-        var outOfCombatIdle = Frame([friendly]) with
+        var world = new SimulatedCombatWorld();
+        world.SetEntities([new(friendly, "Friendly")]);
+        world.SetCurrentTarget(null);
+        world.SetEnemyList([]);
+        world.SetEncounter(world.Encounter with { InCombat = false, DutyState = DutyState.None, IsPvp = false });
+        world.SetStatuses([new(11, 325, null, 0, null)]);
+        var publisher = new CombatFramePublisher(world, new TargetMemory())
         {
-            Encounter = default(EncounterSnapshot) with { InCombat = false, DutyState = DutyState.None, IsPvp = false },
-            Player = default(PlayerSnapshot) with { ObjectId = 1, InCombat = false },
-            Statuses = new StatusSnapshot[] { new(11, 325, null, 0, null) },
-            EnemyList = new(Availability.Available, default)
+            InvincibleStatus = () =>
+            {
+                invincibleQueries++;
+                return new HashSet<uint> { 325 };
+            }
         };
         var provider = new AoeProvider(11);
 
-        Assert.False(selector.TrySelectTarget(outOfCombatIdle, provider, 1, out _, out _));
+        Assert.True(publisher.TryPublish(frame => Assert.False(selector.TrySelectTarget(frame, provider, 1, out _, out _))));
         Assert.Equal(0, invincibleQueries);
     }
 
