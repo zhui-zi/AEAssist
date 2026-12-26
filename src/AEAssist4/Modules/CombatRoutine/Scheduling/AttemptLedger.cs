@@ -84,6 +84,18 @@ internal sealed class AttemptLedger
     public IReadOnlyList<ActionAttempt> Attempts => _attempts;
     internal bool IsResolverAttempt(int index) => _boundaries[index].IsResolverAttempt;
 
+    internal (AttemptId Id, bool IsHostileTarget)? FindSubmittedCast(long epoch, uint actionId, ulong targetId)
+    {
+        for (var i = _attempts.Count - 1; i >= 0; i--)
+        {
+            var attempt = _attempts[i];
+            if (attempt.State == ActionAttemptState.Submitted && attempt.Id.Epoch == epoch
+                && attempt.ActualId == actionId && attempt.TargetObjectId == targetId)
+                return (attempt.Id, _boundaries[i].IsHostileTarget);
+        }
+        return null;
+    }
+
     public bool HasSubmittedAction(uint actualId)
     {
         foreach (var attempt in _attempts)

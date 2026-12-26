@@ -678,6 +678,9 @@ public sealed class CombatScheduler
         return cancelled;
     }
 
+    internal (AttemptId Id, bool IsHostileTarget)? FindSubmittedCast(uint actionId, ulong targetId)
+        => _attempts.FindSubmittedCast(_epoch, actionId, targetId);
+
     internal bool IsAttemptSubmitted(AttemptId id)
     {
         var attempts = _attempts.Attempts;

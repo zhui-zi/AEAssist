@@ -117,6 +117,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
     private long _castSettleHoldUntilMs = long.MinValue;
     private uint _trackedCastActionId;
     private ulong _trackedCastTargetId;
+    private bool _trackedCastTargetWasHostile;
     private long _trackedCastEndsAtMs;
     private bool _trackedCastSawMovement;
     private bool _trackedCastConfirmed;
@@ -1967,6 +1968,14 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         if (combatCast is { } currentCast)
         {
             var sameTrackedCast = _trackedCastActionId == currentCast.ActionId;
+            if (!sameTrackedCast || _trackedCastTargetId != castTargetId)
+            {
+                // A defeated enemy can lose its hostile flag before the effect arrives.
+                _trackedCastTargetWasHostile = castTargetId != 0 && castTargetId != frame.Player.ObjectId
+                    && (_execution.FindSubmittedCast(currentCast.ActionId, castTargetId)?.IsHostileTarget
+                        ?? (FrameQuery.TryFindEntity(in frame, castTargetId, out var target) && target.IsHostile == true));
+            }
+
             if (!_trackedCastConfirmed && !restartedSameActionCast
                 && (sameTrackedCast || frame.Player.CastRemainingMs is <= CastVisualTailMs))
             {
@@ -2179,20 +2188,9 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         && _deadTargetEffectDeadlineMs is { } deadline && deadline - nowMs is > 0 and <= TargetDeathEffectGraceMs;
 
     private AttemptId? PendingCastEffectAtCombatEnd(long nowMs)
-    {
-        if (!WaitingForDeadTargetEffect(nowMs))
-            return null;
-
-        var attempts = _execution.Attempts;
-        for (var i = attempts.Count - 1; i >= 0; i--)
-        {
-            var attempt = attempts[i];
-            if (attempt.State == ActionAttemptState.Submitted && attempt.ActualId == _trackedCastActionId
-                && attempt.TargetObjectId == _trackedCastTargetId)
-                return attempt.Id;
-        }
-        return null;
-    }
+        => WaitingForDeadTargetEffect(nowMs)
+            ? _execution.FindSubmittedCast(_trackedCastActionId, _trackedCastTargetId)?.Id
+            : null;
 
     private bool MatchesCastEffect(in CombatFrame frame, in CombatEvent evt, uint actionId, ulong targetId)
     {
@@ -2206,8 +2204,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
             var hits = source.GetActionEffectTargets(in evt, out var animationTargetId);
             if (hits.Length >= 2 && hits[0] == evt.TargetObjectId)
             {
-                if (animationTargetId != 0 && hits.Contains(animationTargetId)
-                    && FrameQuery.TryFindEntity(in frame, targetId, out var target) && target.IsHostile == true)
+                if (_trackedCastTargetWasHostile && animationTargetId != 0 && hits.Contains(animationTargetId))
                     return animationTargetId == targetId;
                 return hits.Contains(targetId);
             }
@@ -2219,6 +2216,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
     {
         _trackedCastActionId = 0;
         _trackedCastTargetId = 0;
+        _trackedCastTargetWasHostile = false;
         _trackedCastEndsAtMs = 0;
         _trackedCastSawMovement = false;
         _trackedCastConfirmed = false;

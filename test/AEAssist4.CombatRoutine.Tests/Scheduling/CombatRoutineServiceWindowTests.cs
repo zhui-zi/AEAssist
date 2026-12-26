@@ -1329,6 +1329,26 @@ public sealed class CombatRoutineServiceWindowTests
         Assert.Equal(expected == ActionAttemptState.Confirmed ? 0 : 1, cast.CancelCalls);
     }
 
+    [Theory]
+    [InlineData(7UL, true, true, ActionAttemptState.Confirmed)]
+    [InlineData(8UL, true, true, ActionAttemptState.Cancelled)]
+    [InlineData(8UL, true, false, ActionAttemptState.Cancelled)]
+    [InlineData(8UL, false, true, ActionAttemptState.Cancelled)]
+    [InlineData(0UL, true, true, ActionAttemptState.Confirmed)]
+    public void BlizzardIIKeepsSubmittedHostilityWhenTheTargetBecomesUnattackable(
+        ulong animationTarget, bool hostileAtCastStart, bool visible, ActionAttemptState expected)
+    {
+        using var cast = new BlizzardCastFixture(new AreaEffectCapture(animationTarget), hostileAtCastStart);
+        cast.Tick(2_590, 400, dead: true, hostile: false);
+        cast.Tick(8, 392, dead: true, hostile: false);
+        cast.Tick(7, visible ? 385 : null, dead: true, effectTarget: 8, hostile: false);
+
+        Assert.Equal(expected, cast.AttemptState);
+        Assert.Equal(visible && expected == ActionAttemptState.Cancelled ? 1 : 0, cast.CancelCalls);
+        Assert.Equal(expected == ActionAttemptState.Cancelled ? CastCancelReason.TargetDead : (CastCancelReason?)null,
+            cast.Service.Snapshot.Verdicts.LastCastCancel?.Reason);
+    }
+
     private sealed class AreaEffectCapture(ulong animationTarget) : IMemApiCombatEventCapture, IActionEffectTargetSource
     {
         public void Start() { }
@@ -1363,7 +1383,7 @@ public sealed class CombatRoutineServiceWindowTests
         public int CancelCalls { get; private set; }
         public ActionAttemptState AttemptState => Assert.Single(Service.Snapshot.Attempts).State;
 
-        public BlizzardCastFixture(AreaEffectCapture? areaEffect = null)
+        public BlizzardCastFixture(AreaEffectCapture? areaEffect = null, bool hostileAtCastStart = true)
         {
             var action = areaEffect is null ? BlackMageActions.Blizzard : BlackMageActions.BlizzardII;
             var castMs = areaEffect is null ? 1_994 : 3_000;
@@ -1391,18 +1411,21 @@ public sealed class CombatRoutineServiceWindowTests
                 (_, _) => ResolverResult.NoDecision);
             Tick(100, null);
             Assert.Equal(ActionAttemptState.Submitted, AttemptState);
-            Tick(10, castMs - 10);
+            Tick(10, castMs - 10, hostile: hostileAtCastStart);
         }
 
         public void EndCombat() => _world.SetEncounter(_world.Encounter with { InCombat = false });
 
-        public void Tick(long elapsedMs, long? remainingMs, ulong targetId = 7, bool dead = false, ulong? effectTarget = null)
+        public void Tick(long elapsedMs, long? remainingMs, ulong targetId = 7, bool dead = false,
+            ulong? effectTarget = null, bool hostile = true)
         {
             _world.Advance(elapsedMs);
             Assert.True(_world.TryReadLiveEntity(_world.Player.ObjectId, out var player));
             var enemy = CombatRoutineServiceFixture.Enemy(targetId, 100) with { InCombat = true, PositionYalms = new(1, 0, 0) };
             if (dead)
                 enemy = enemy with { IsDead = true, CurrentHp = 0 };
+            if (!hostile)
+                enemy = enemy with { Category = CombatEntityCategory.Friendly, IsHostile = false };
             _world.SetEntities([new(player, "Player"), new(enemy, "Enemy")]);
             _world.SetCurrentTarget(targetId);
             _cast = remainingMs.HasValue ? new BattleCastRead(_actionId, 1, targetId, false) : null;
