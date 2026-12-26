@@ -472,7 +472,11 @@ public sealed class TargetSelectorIntegrationTests
     [InlineData(true, true)]
     public void VortexBarrierStopsDamageWithoutClearingTheHardTarget(bool autoSelect, bool keepCurrent)
     {
+        const uint fire = 141;
+        var barrier = new StatusSnapshot(11, 3012, 11, 0, null);
         var world = World();
+        world.SetPlayer(world.Player with { Job = JobId.BlackMage, Role = JobRole.MagicDps, Level = 50 });
+        world.Declare(SimulatedActionSpec.Gcd(fire, rangeYalms: 25));
         if (!autoSelect)
             world.SetCurrentTarget(11);
         using var provider = Services(world, new HashSet<uint> { 3012 });
@@ -483,8 +487,9 @@ public sealed class TargetSelectorIntegrationTests
         Publish(provider, routine);
         Assert.Equal(11UL, world.CurrentTargetObjectId);
 
+        InstallCastRotation(routine, new ActionCatalogKey("test.fire"), fire);
         world.Advance(16);
-        world.SetStatuses([new StatusSnapshot(11, 3012, 11, 0, null)]);
+        world.SetStatuses([barrier]);
         Publish(provider, routine);
         var frame = routine.Snapshot.LastFrame;
         Assert.Equal(11UL, world.CurrentTargetObjectId);
@@ -498,13 +503,26 @@ public sealed class TargetSelectorIntegrationTests
         Assert.Equal(1, TargetSelection.Collect(frame, attackable));
         Assert.Equal(12UL, attackable[0]);
 
-        world.Advance(16);
+        var barrierEnd = world.MonotonicTimeMs + 22_300;
+        while (world.MonotonicTimeMs + 500 < barrierEnd)
+        {
+            world.Advance(500);
+            world.SetStatuses([barrier]);
+            Publish(provider, routine);
+            Assert.Equal(11UL, world.CurrentTargetObjectId);
+            Assert.False(world.HasQueuedGcd);
+        }
+        Assert.Equal(0, world.ActionRequests);
+        Assert.Equal(0u, world.LastFailureActionId);
+
+        world.Advance(barrierEnd - world.MonotonicTimeMs);
         world.SetStatuses([]);
         Publish(provider, routine);
         frame = routine.Snapshot.LastFrame;
         Assert.Equal(11UL, world.CurrentTargetObjectId);
         Assert.Equal(2, TargetSelection.Collect(frame, attackable));
         Assert.Equal(11UL, attackable[0]);
+        Assert.Equal((barrierEnd, fire, 11UL), Assert.Single(world.UseTargetLog));
     }
 
     [Fact]
