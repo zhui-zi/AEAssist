@@ -5,6 +5,7 @@ using AEAssist4.Config;
 using AEAssist4.Framework.MemApi;
 using AEAssist4.Framework.OnlineData;
 using AEAssist4.Jobs;
+using AEAssist4.Jobs.BlackMage;
 using AEAssist4.Simulation;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
@@ -1223,6 +1224,50 @@ public sealed class CombatRoutineServiceWindowTests
     }
 
     [Theory]
+    [InlineData(8, true, false)]
+    [InlineData(4, false, false)]
+    [InlineData(7, true, true)]
+    [InlineData(4, false, true)]
+    public void BlizzardEffectAfterTargetDeathSurvivesShortFrames(int frameMs, bool visible, bool endCombat)
+    {
+        using var cast = new BlizzardCastFixture();
+        cast.Tick(1_655, 329, dead: true);
+        if (endCombat)
+            cast.EndCombat();
+
+        var elapsed = 0;
+        while (elapsed + frameMs < 15)
+        {
+            elapsed += frameMs;
+            cast.Tick(frameMs, visible ? 329 - elapsed : null, dead: true);
+            Assert.Equal(ActionAttemptState.Submitted, cast.AttemptState);
+        }
+        cast.Tick(15 - elapsed, visible ? 314 : null, dead: true, effectTarget: 7);
+        cast.Tick(17, null, dead: true);
+
+        Assert.Equal(ActionAttemptState.Confirmed, cast.AttemptState);
+        Assert.Equal(0, cast.CancelCalls);
+        Assert.Null(cast.Service.Snapshot.Verdicts.LastCastCancel);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TargetDeathWithoutEffectStillSettlesAfterShortFrames(bool visible)
+    {
+        using var cast = new BlizzardCastFixture();
+        cast.Tick(1_655, 329, dead: true);
+        cast.EndCombat();
+        cast.Tick(8, visible ? 321 : null, dead: true);
+        Assert.Equal(ActionAttemptState.Submitted, cast.AttemptState);
+        cast.Tick(8, visible ? 313 : null, dead: true);
+
+        Assert.Equal(ActionAttemptState.Cancelled, cast.AttemptState);
+        Assert.Equal(visible ? 1 : 0, cast.CancelCalls);
+        Assert.Equal(CastCancelReason.TargetDead, cast.Service.Snapshot.Verdicts.LastCastCancel?.Reason);
+    }
+
+    [Theory]
     [InlineData(7UL, ActionAttemptState.Confirmed)]
     [InlineData(8UL, ActionAttemptState.Cancelled)]
     public void BlizzardRequiresMatchingTargetWhenCastBarDisappearsAfterTargetDeath(ulong effectTarget, ActionAttemptState expected)
@@ -1270,9 +1315,41 @@ public sealed class CombatRoutineServiceWindowTests
         Assert.Equal(ActionAttemptState.Confirmed, cast.AttemptState);
     }
 
+    [Theory]
+    [InlineData(7UL, ActionAttemptState.Confirmed)]
+    [InlineData(8UL, ActionAttemptState.Cancelled)]
+    public void BlizzardIIUsesTheAnimationTargetWhenTheFirstHitIsAnotherEnemy(ulong animationTarget, ActionAttemptState expected)
+    {
+        using var cast = new BlizzardCastFixture(new AreaEffectCapture(animationTarget));
+        cast.Tick(2_590, 400, dead: true);
+        cast.Tick(8, 392, dead: true);
+        cast.Tick(7, 385, dead: true, effectTarget: 8);
+
+        Assert.Equal(expected, cast.AttemptState);
+        Assert.Equal(expected == ActionAttemptState.Confirmed ? 0 : 1, cast.CancelCalls);
+    }
+
+    private sealed class AreaEffectCapture(ulong animationTarget) : IMemApiCombatEventCapture, IActionEffectTargetSource
+    {
+        public void Start() { }
+        public void Stop() { }
+        public void AdvancePublished(int count) { }
+        public int CopyPendingEvents(Span<CombatEvent> destination, out bool overflowed)
+        {
+            overflowed = false;
+            return 0;
+        }
+
+        public ReadOnlySpan<ulong> GetActionEffectTargets(in CombatEvent effect, out ulong animationTargetId)
+        {
+            animationTargetId = animationTarget;
+            return [8UL, 7UL];
+        }
+    }
+
     private sealed class BlizzardCastFixture : IDisposable
     {
-        private const uint Blizzard = 142;
+        private readonly uint _actionId;
         private readonly SimulatedCombatWorld _world = new();
         private readonly RecordingDispatcher _dispatcher = new();
         private readonly TimelineInterpreter _timeline = new();
@@ -1286,12 +1363,15 @@ public sealed class CombatRoutineServiceWindowTests
         public int CancelCalls { get; private set; }
         public ActionAttemptState AttemptState => Assert.Single(Service.Snapshot.Attempts).State;
 
-        public BlizzardCastFixture()
+        public BlizzardCastFixture(AreaEffectCapture? areaEffect = null)
         {
+            var action = areaEffect is null ? BlackMageActions.Blizzard : BlackMageActions.BlizzardII;
+            var castMs = areaEffect is null ? 1_994 : 3_000;
+            _actionId = action.CanonicalId;
             _hotkeys = CreateHotkeys(_dispatcher);
-            _world.SetPlayer(_world.Player with { Job = JobId.BlackMage, Role = JobRole.MagicDps, Level = 10 });
+            _world.SetPlayer(_world.Player with { Job = JobId.BlackMage, Role = JobRole.MagicDps, Level = 12 });
             _world.SetEncounter(SimulatedCombatWorld.DefaultEncounter with { InCombat = true, IsPvp = false, DutyState = DutyState.InProgress });
-            _world.DeclareRange([SimulatedActionSpec.Gcd(Blizzard, castMs: 1_994, recastMs: 2_490, rangeYalms: 25)]);
+            _world.DeclareRange([SimulatedActionSpec.Gcd(_actionId, castMs: castMs, recastMs: 2_490, rangeYalms: 25)]);
             var actions = WrapWorldActionWithCast(_world, () => _cast, _ => { CancelCalls++; return true; });
             var source = new OverrideSnapshotSource(_world, () => _cast, () => _remainingMs, () => false, () => _events);
             var config = new Configuration
@@ -1302,16 +1382,16 @@ public sealed class CombatRoutineServiceWindowTests
             var auras = CombatRoutineServiceStubs.Aura();
             Service = new CombatRoutineService(
                 actions, auras, CombatRoutineServiceStubs.Client(), source, config, CombatRoutineServiceStubs.PluginInterface(),
-                new EncounterTimelineLoader(), null, new WorldProbe(config, actions, auras));
-            var catalog = new ActionCatalog([new(new("blizzard"), ContractActionKind.Gcd, Blizzard, ActionTargetCompatibility.Hostile, false)]);
+                new EncounterTimelineLoader(), null, new WorldProbe(config, actions, auras), eventCapture: areaEffect);
+            var catalog = new ActionCatalog([action]);
             _rotation = InstallTestRotation(Service, catalog,
                 (_, _) => _world.LastActionId == 0
-                    ? ResolverResult.Execute(new(new("blizzard"), ContractActionKind.Gcd, ActionLane.Gcd, ActionTarget.CurrentTarget, Source: "test"))
+                    ? ResolverResult.Execute(new(action.Key, action.Kind, ActionLane.Gcd, ActionTarget.CurrentTarget, Source: "test"))
                     : ResolverResult.NoDecision,
                 (_, _) => ResolverResult.NoDecision);
             Tick(100, null);
             Assert.Equal(ActionAttemptState.Submitted, AttemptState);
-            Tick(10, 1_984);
+            Tick(10, castMs - 10);
         }
 
         public void EndCombat() => _world.SetEncounter(_world.Encounter with { InCombat = false });
@@ -1325,10 +1405,10 @@ public sealed class CombatRoutineServiceWindowTests
                 enemy = enemy with { IsDead = true, CurrentHp = 0 };
             _world.SetEntities([new(player, "Player"), new(enemy, "Enemy")]);
             _world.SetCurrentTarget(targetId);
-            _cast = remainingMs.HasValue ? new BattleCastRead(Blizzard, 1, targetId, false) : null;
+            _cast = remainingMs.HasValue ? new BattleCastRead(_actionId, 1, targetId, false) : null;
             _remainingMs = remainingMs;
             _events = effectTarget.HasValue
-                ? [new CombatEvent(CombatEventKind.ActionEffect, _world.Player.ObjectId, Blizzard, _world.MonotonicTimeMs, 2, 1, effectTarget)]
+                ? [new CombatEvent(CombatEventKind.ActionEffect, _world.Player.ObjectId, _actionId, _world.MonotonicTimeMs, 2, 1, effectTarget)]
                 : null;
             Service.ProcessFrame(_hotkeys, _timeline, _dispatcher);
         }

@@ -272,11 +272,11 @@ internal sealed class AttemptLedger
                 Transition(index, ActionAttemptState.TimedOut, ContractErrorCode.None, nowMs, ExecutionHistoryEntry.UnknownEffectiveAtMs, onTransitioned);
     }
 
-    // 取消全部进行中的 attempt（stop/reload/scope 变更/玩家死亡或跨区读图）。
-    public void CancelSubmitted(AttemptTransitioned onTransitioned, long? occurredAtMs = null)
+    // Combat exit may spare a single cast awaiting its effect.
+    public void CancelSubmitted(AttemptTransitioned onTransitioned, long? occurredAtMs = null, AttemptId? except = null)
     {
         for (var index = 0; index < _attempts.Count; index++)
-            if (_attempts[index].State == ActionAttemptState.Submitted)
+            if (_attempts[index].State == ActionAttemptState.Submitted && _attempts[index].Id != except)
                 Transition(index, ActionAttemptState.Cancelled, ContractErrorCode.None, occurredAtMs ?? _attempts[index].SubmittedAtMs, ExecutionHistoryEntry.UnknownEffectiveAtMs, onTransitioned);
     }
 

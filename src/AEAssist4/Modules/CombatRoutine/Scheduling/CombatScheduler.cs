@@ -68,6 +68,7 @@ public sealed class CombatScheduler
     private bool _submittedThisFrame;
     private bool _stopped;
     private bool _observedInCombat;
+    private AttemptId? _deferredCombatEndCast;
     /// <summary>开怪窗口还剩多少毫秒（0 = 没开）。诊断心跳与离线用例读这一个读数。</summary>
     internal long PullWindowRemainingMs => _pullWindow.RemainingMs(_lastFrameMs);
     internal bool IsPullWindowOpen(long nowMs) => _pullWindow.IsOpen(nowMs);
@@ -865,7 +866,7 @@ public sealed class CombatScheduler
             TryActivateOpener(in frame, rawPullWindowOpen);
         var pullWindowOpen = IsPullWindowOpenForFrame(in frame);
         var holdCasts = hostState.HoldCasts || hostState.ForceCancelCast;
-        Settle(in frame, hostState.NowMs, rotation, enabled && !paused && !_stopped, holdCasts);
+        Settle(in frame, in hostState, rotation, enabled && !paused && !_stopped, holdCasts);
         _priority.Queue.Expire(hostState.NowMs);
         if (_priority.PendingSprint is { } pendingSprint && hostState.NowMs > pendingSprint.DeadlineMs)
             _priority.PendingSprint = null;
@@ -2338,8 +2339,9 @@ public sealed class CombatScheduler
     }
 
     // 结算：事件关联 + 超时（状态变化副作用经 OnAttemptTransition），plan 观察随后。
-    private void Settle(in CombatFrame frame, long nowMs, IRotationCallbackHost? rotation, bool deliver, bool holdCasts = false)
+    private void Settle(in CombatFrame frame, in ExecutionHostState hostState, IRotationCallbackHost? rotation, bool deliver, bool holdCasts = false)
     {
+        var nowMs = hostState.NowMs;
         _settleAtMs = frame.Header.SampledAtMs;
         _settleRotation = rotation;
         _settleFrame = frame;
@@ -2350,6 +2352,11 @@ public sealed class CombatScheduler
         _attempts.Correlate(frame.Events, _epoch, _onAttemptTransition, IsServerActionEffectAvailable, _onAttemptLocallyDispatched, ActionEffectTargetSource);
         // 道具/药水没有动作事件，改看道具自己的复唱有没有起转——那是"喝下去了"的唯一证据。
         _attempts.ConfirmItems(frame, _onAttemptTransition);
+        if (_deferredCombatEndCast is { } deferred && deferred != hostState.PendingCastEffect)
+        {
+            _attempts.CancelAttempt(deferred, nowMs, _onAttemptTransition);
+            _deferredCombatEndCast = null;
+        }
         _plan.ActivePlan?.Observe(_attempts.Attempts, nowMs);
         var combatEnded = _observedInCombat
             && frame.Encounter.InCombat == false
@@ -2358,10 +2365,12 @@ public sealed class CombatScheduler
             _observedInCombat = true;
         else if (combatEnded)
             _observedInCombat = false;
-        // 玩家死亡、跨区读图或脱战收尾时，在途尚未确认的 attempt 无法再成立，提前静默结算为 Cancelled。
-        if (frame.Player.IsDead == true || frame.Encounter.IsBetweenAreas == true || combatEnded)
+        // Allow a late effect for the last target without keeping unrelated attempts open.
+        var interrupted = frame.Player.IsDead == true || frame.Encounter.IsBetweenAreas == true;
+        if (interrupted || combatEnded)
         {
-            _attempts.CancelSubmitted(_onAttemptTransition, _settleAtMs);
+            _deferredCombatEndCast = interrupted ? null : hostState.PendingCastEffect;
+            _attempts.CancelSubmitted(_onAttemptTransition, _settleAtMs, _deferredCombatEndCast);
             _plan.ActivePlan?.Observe(_attempts.Attempts, nowMs);
         }
         _attempts.Expire(nowMs, _onAttemptTransition);

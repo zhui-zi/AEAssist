@@ -31,6 +31,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
     private const int SnapshotSchemaVersion = 7;
     private const long BossModCancelCastCooldownMs = 200;
     private const long CastVisualTailMs = 500;
+    private const long TargetDeathEffectGraceMs = 15;
     private const long MovementCastHoldTakeoffMs = 800;
     private static readonly FrozenSet<uint> RaiseActionIds = CollectRaiseActionIds();
     private readonly CombatActivityFeed _activity = new();
@@ -119,7 +120,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
     private long _trackedCastEndsAtMs;
     private bool _trackedCastSawMovement;
     private bool _trackedCastConfirmed;
-    private bool _trackedCastTargetWasDead;
+    private long? _deadTargetEffectDeadlineMs;
     private JobId? _trackedCastJob;
     private CastCancelReason? _pendingHostCancelReason;
     private uint _pendingHostCancelActionId;
@@ -1421,6 +1422,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
             AllowTripleWeave: _configuration.CombatRoutine.AllowTripleWeave)
         {
             ActionsSuppressed = actionsSuppressed,
+            PendingCastEffect = frame.Encounter.InCombat == false ? PendingCastEffectAtCombatEnd(frame.Header.SampledAtMs) : null,
             HoldCasts = worldHintsOutput.HoldCasts || castSettleHold || movementHoldCasts,
             RaidwideAtMs = worldHintsOutput.RaidwideAtMs,
             TankBusterAtMs = worldHintsOutput.TankBusterAtMs,
@@ -1937,6 +1939,9 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
                         hasActionEffectEvent = true;
                 }
 
+                if (rawCast is null && !hasCastCancelledEvent && !hasActionEffectEvent && WaitingForDeadTargetEffect(nowMs))
+                    return (false, false);
+
                 var interrupted = hasCastCancelledEvent
                     || (!(hasActionEffectEvent || _trackedCastConfirmed)
                         && (_trackedCastEndsAtMs != long.MaxValue
@@ -1946,7 +1951,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
                 if (interrupted)
                 {
                     var moved = frame.Player.IsMoving == true || (hasCastCancelledEvent && _trackedCastSawMovement);
-                    var reason = _trackedCastTargetWasDead
+                    var reason = _deadTargetEffectDeadlineMs.HasValue
                         ? CastCancelReason.TargetDead
                         : moved ? CastCancelReason.Movement : CastCancelReason.ManualOrOther;
                     if (reason == CastCancelReason.Movement && _configuration.CombatRoutine.EffectiveCastSettleHoldMs > 0)
@@ -1994,16 +1999,19 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
                 }
             }
 
+            // The same 15 ms effect delay can span several high-FPS frames.
+            if (cancelReason == CastCancelReason.TargetDead)
+                _deadTargetEffectDeadlineMs ??= sameTrackedCast && frame.Player.CastRemainingMs is <= CastVisualTailMs
+                    ? nowMs + TargetDeathEffectGraceMs : nowMs;
+            else
+                _deadTargetEffectDeadlineMs = null;
+
             if (cancelReason is { } reason)
             {
-                // The target can die one frame before the server effect reaches the scheduler.
-                var waitForEffect = reason == CastCancelReason.TargetDead
-                    && sameTrackedCast && !_trackedCastTargetWasDead
-                    && frame.Player.CastRemainingMs is <= CastVisualTailMs;
                 var alreadyConfirmedVisualTail = reason is CastCancelReason.BossModForceCancelCast or CastCancelReason.TargetDead
                     && _trackedCastConfirmed
                     && frame.Player.CastRemainingMs is null or <= CastVisualTailMs;
-                if (!alreadyConfirmedVisualTail && !waitForEffect
+                if (!alreadyConfirmedVisualTail && !WaitingForDeadTargetEffect(nowMs)
                     && (_lastBossModCancelCastMs == long.MinValue
                         || nowMs < _lastBossModCancelCastMs
                         || nowMs - _lastBossModCancelCastMs >= BossModCancelCastCooldownMs))
@@ -2026,7 +2034,6 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
                 }
             }
 
-            _trackedCastTargetWasDead = cancelReason == CastCancelReason.TargetDead;
             _trackedCastActionId = currentCast.ActionId;
             _trackedCastTargetId = castTargetId;
             _trackedCastEndsAtMs = currentCastEndsAtMs;
@@ -2167,6 +2174,26 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         _execution.SetStopFlushState(false);
     }
 
+    private bool WaitingForDeadTargetEffect(long nowMs) =>
+        !_trackedCastConfirmed && _pendingHostCancelReason is null
+        && _deadTargetEffectDeadlineMs is { } deadline && deadline - nowMs is > 0 and <= TargetDeathEffectGraceMs;
+
+    private AttemptId? PendingCastEffectAtCombatEnd(long nowMs)
+    {
+        if (!WaitingForDeadTargetEffect(nowMs))
+            return null;
+
+        var attempts = _execution.Attempts;
+        for (var i = attempts.Count - 1; i >= 0; i--)
+        {
+            var attempt = attempts[i];
+            if (attempt.State == ActionAttemptState.Submitted && attempt.ActualId == _trackedCastActionId
+                && attempt.TargetObjectId == _trackedCastTargetId)
+                return attempt.Id;
+        }
+        return null;
+    }
+
     private bool MatchesCastEffect(in CombatFrame frame, in CombatEvent evt, uint actionId, ulong targetId)
     {
         if (evt.Kind != CombatEventKind.ActionEffect || evt.ErrorCode != Contracts.ErrorCode.None
@@ -2195,7 +2222,7 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         _trackedCastEndsAtMs = 0;
         _trackedCastSawMovement = false;
         _trackedCastConfirmed = false;
-        _trackedCastTargetWasDead = false;
+        _deadTargetEffectDeadlineMs = null;
         _lastBossModCancelCastMs = long.MinValue;
         _pendingHostCancelReason = null;
         _pendingHostCancelActionId = 0;
