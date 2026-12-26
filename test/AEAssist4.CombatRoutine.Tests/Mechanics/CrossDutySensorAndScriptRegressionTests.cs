@@ -503,4 +503,92 @@ public sealed class CrossDutySensorAndScriptRegressionTests
             }
         }
     }
+
+    [Fact]
+    public void M5nDeepCutDualTankHeadmarkersAimFromBossTowardEachTankAndClearOnActionEffect()
+    {
+        using var loaded = CompileDutyScript(
+            Path.Combine("data", "duties", "scripts", "m05ndancinggreen", "M05ndancinggreenEncounterScript.cs"),
+            out var cacheDir);
+        try
+        {
+            var tracker = new EncounterWorldTracker();
+            var sink = new EncounterMechanicSink();
+            var mod = Assert.IsAssignableFrom<EncounterModule>(loaded.Script);
+
+            const ulong mtId = Ally1Id;
+            const ulong stId = Ally2Id;
+            var bossPos = new Vector3(100f, 0f, 100f);
+            var mtPos = new Vector3(100f, 0f, 90f);   // 正北：Boss -> MT 朝向 PI
+            var stPos = new Vector3(110f, 0f, 100f);  // 正东：Boss -> ST 朝向 PI/2
+            var selfPos = new Vector3(100f, 0f, 108f);
+
+            var frame = new CombatFrame
+            {
+                Header = new CombatFrameHeader(10_000L, 1256u, 1UL),
+                Player = MakePlayer(selfPos),
+                Entities = new[]
+                {
+                    MakeBoss(BossId, 0x47B6u, bossPos),
+                    MakeAllyEntity(mtId, mtPos, JobRole.Tank),
+                    MakeAllyEntity(stId, stPos, JobRole.Tank)
+                },
+                Party = new[]
+                {
+                    MakePartyMember(1, LocalPlayerId, selfPos, JobId.BlackMage, JobRole.MagicDps),
+                    MakePartyMember(2, mtId, mtPos, JobId.Paladin, JobRole.Tank),
+                    MakePartyMember(3, stId, stPos, JobId.Warrior, JobRole.Tank)
+                },
+                Events = new CombatEventBatch(9_984L, 10_000L, new EventLoss(EventLossKind.Complete, null),
+                    new CombatEvent[]
+                    {
+                        new(CombatEventKind.Headmarker, mtId, 471u, 10_000L, SourceOrdinal: 2, SourceSequence: 1, TargetObjectId: mtId),
+                        new(CombatEventKind.Headmarker, stId, 471u, 10_000L, SourceOrdinal: 2, SourceSequence: 2, TargetObjectId: stId)
+                    })
+            };
+
+            var w1 = tracker.ProcessFrame(in frame, mod);
+            sink.BeginFrame(w1.NowSec);
+            mod.Update(in w1);
+            mod.Emit(in w1, sink);
+
+            Assert.Equal(2, sink.Hazards.Length);
+            var mtCone = Assert.Single(sink.Hazards.ToArray(), h => h.OwnerEntityId == mtId);
+            var stCone = Assert.Single(sink.Hazards.ToArray(), h => h.OwnerEntityId == stId);
+
+            // 扇形原点必须在 Boss (100,100)，而不是坦克脚下。
+            Assert.Equal(new Vector2(100f, 100f), mtCone.Origin);
+            Assert.Equal(new Vector2(100f, 100f), stCone.Origin);
+            Assert.Equal(HazardKind.Cone, mtCone.Kind);
+            Assert.Equal(HazardKind.Cone, stCone.Kind);
+            // MT 在正北 (100,90)：Boss -> MT 方向应覆盖 MT、不覆盖 Boss 南侧玩家。
+            Assert.True(mtCone.SignedDistance(new Vector2(mtPos.X, mtPos.Z)) < 0f);
+            Assert.True(mtCone.SignedDistance(new Vector2(selfPos.X, selfPos.Z)) > 0f);
+            Assert.Equal(MathF.PI, MathF.Abs(mtCone.FacingRadians), precision: 3);
+            // ST 在正东 (110,100)：Boss -> ST 方向应覆盖 ST、不覆盖 Boss 南侧玩家。
+            Assert.True(stCone.SignedDistance(new Vector2(stPos.X, stPos.Z)) < 0f);
+            Assert.True(stCone.SignedDistance(new Vector2(selfPos.X, selfPos.Z)) > 0f);
+            Assert.Equal(MathF.PI * 0.5f, stCone.FacingRadians, precision: 3);
+
+            // 结算 ActionEffect(Boss, 42695) 后应立即清空两条引导扇形。
+            var hitFrame = frame with
+            {
+                Header = new CombatFrameHeader(15_700L, 1256u, 1UL),
+                Events = new CombatEventBatch(15_684L, 15_700L, new EventLoss(EventLossKind.Complete, null),
+                    new CombatEvent[]
+                    {
+                        new(CombatEventKind.ActionEffect, BossId, 42695u, 15_700L, SourceOrdinal: 2, SourceSequence: 3, TargetObjectId: mtId)
+                    })
+            };
+            var w2 = tracker.ProcessFrame(in hitFrame, mod);
+            sink.BeginFrame(w2.NowSec);
+            mod.Update(in w2);
+            mod.Emit(in w2, sink);
+            Assert.Empty(sink.Hazards.ToArray());
+        }
+        finally
+        {
+            TryDeleteTempDir(cacheDir);
+        }
+    }
 }

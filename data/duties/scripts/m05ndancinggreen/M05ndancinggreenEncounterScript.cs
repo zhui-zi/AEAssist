@@ -46,6 +46,6 @@ public sealed class M05ndancinggreenEncounterScript : EcsEncounterModule
     {
         ActivatePersistentComponent(new SpreadFromCastComponent(this, 42755u, 5f));
         ActivatePersistentComponent(new StackWithCastComponent(this, 42751u, 6f, isDonutStack: false, donutInnerRadiusYalms: 0f));
-        ActivatePersistentComponent(new BaitAwayComponent(this, HazardShape.Cone, 60f, 0.393f, actionId: 42695u, iconId: 471u, tetherId: 0u, isTankBuster: false));
+        ActivatePersistentComponent(new BaitAwayComponent(this, HazardShape.Cone, 60f, 0.393f, actionId: 42695u, iconId: 471u, tetherId: 0u, isTankBuster: true) { IconSourceDataId = 0x47B6u });
     }
 }
