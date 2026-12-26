@@ -1349,6 +1349,21 @@ public sealed class CombatRoutineServiceWindowTests
             cast.Service.Snapshot.Verdicts.LastCastCancel?.Reason);
     }
 
+    [Theory]
+    [InlineData(7UL, 1)]
+    [InlineData(8UL, 0)]
+    public void ManualBlizzardIIUsesHostilityFromCastStartAfterSwitchingTargets(ulong animationTarget, int expectedCancels)
+    {
+        using var cast = new BlizzardCastFixture(new AreaEffectCapture(animationTarget));
+        cast.Tick(10, null);
+        cast.Tick(10, 2_980, targetId: 8);
+        cast.Tick(2_580, 400, targetId: 8, dead: true, hostile: false);
+        cast.Tick(15, 385, targetId: 8, dead: true, effectTarget: 8, hostile: false);
+
+        Assert.Equal(7UL, Assert.Single(cast.Service.Snapshot.Attempts).TargetObjectId);
+        Assert.Equal(expectedCancels, cast.CancelCalls);
+    }
+
     private sealed class AreaEffectCapture(ulong animationTarget) : IMemApiCombatEventCapture, IActionEffectTargetSource
     {
         public void Start() { }
