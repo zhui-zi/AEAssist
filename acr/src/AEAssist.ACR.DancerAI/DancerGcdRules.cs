@@ -281,11 +281,11 @@ internal static class DancerGcdRules
             ? Hit(LastDance)
             : ResolverResult.NoDecision;
 
-    // 起舞与提前预留共用条件，避免时间轴保留、目标太远或队友已有团辅时空等。
+    // 起舞与提前预留共用条件，避免时间轴保留或目标太远时空等。
     private static bool CanPlanTechnicalStep(in DancerGcdContext ctx)
     {
         var mini = DancerMicroRollout.FromContext(in ctx);
-        return DancerMicroRollout.CanStartTechnicalStep(in mini) && !HasActivePartyTechnicalFinish(ctx.Frame);
+        return DancerMicroRollout.CanStartTechnicalStep(in mini);
     }
 
     private static ResolverResult TechnicalStepRule(in DancerGcdContext ctx) =>
