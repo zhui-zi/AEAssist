@@ -973,7 +973,8 @@ public sealed class CombatObjectiveBuilder
             && effectiveCombatValue.IsActive
             && effectiveCombatValue.IsMelee
             && frame.CurrentTarget.ObjectId is > 0UL and var posTargetId
-            && FrameQuery.TryFindEntity(in frame, posTargetId, out var posTarget))
+            && FrameQuery.TryFindEntity(in frame, posTargetId, out var posTarget)
+            && !posTarget.IsInvincible)
         {
             var rawTargetFacing = posTarget.FacingRadians is { } tf && float.IsFinite(tf) ? tf : 0f;
             var bossMotionTransient = UpdateBossMotionTransient(
@@ -2243,7 +2244,7 @@ public sealed class CombatObjectiveBuilder
                 {
                     desiredSide = PositionalSide.Rear;
                 }
-                else if (!isOmni)
+                else if (!isOmni && !target.IsInvincible)
                 {
                     var posByte = ResolveDesiredPositionalByte(in frame, targetId, positionalChannel, out var hasTrueNorthBuff);
                     desiredSide = posByte switch

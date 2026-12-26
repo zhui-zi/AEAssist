@@ -14,6 +14,7 @@ public sealed class PriorityRequestTests
     [Theory]
     [InlineData(InvocationKind.Resolver, 0)]
     [InlineData(InvocationKind.Hotkey, 1)]
+    [InlineData(InvocationKind.PriorityRequestSource, 1)]
     public void QueuedRotationAttacksRecheckTheFrozenTargetAfterItBecomesInvincible(InvocationKind kind, int expected)
     {
         var setup = Setup(idle: true);

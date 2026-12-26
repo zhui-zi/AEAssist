@@ -2158,7 +2158,7 @@ public sealed class CombatScheduler
             isHostileTarget = enemy.IsHostile == true;
             if (enemy.IsInvincible && !intent.AllowInvincibleTarget
                 && (decision.Source is DecisionSource.Resolver or DecisionSource.Pull or DecisionSource.Plan
-                    || decision.PrioritySource?.SourceKind is InvocationKind.Resolver or InvocationKind.PriorityRequestSource)
+                    || decision.PrioritySource?.SourceKind == InvocationKind.Resolver)
                 && (isHostileTarget || enemy.Category == CombatEntityCategory.Hostile
                     || enemy.Category == CombatEntityCategory.Friendly
                         && rotation?.ActionCatalog.TryGetEntry(intent.ActionKey, out var entry) == true

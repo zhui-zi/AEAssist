@@ -158,7 +158,9 @@ public sealed class AcrCommonTests
         Assert.False(TargetQuery.TryAttackTarget(tank, out _, out _));
         Assert.True(TankMitigationQuery.CanReprisalHit(tank, casterObjectId: 0));
         Assert.True(TankMitigationQuery.HasEnemyInReach(tank));
-        Assert.Equal(target, InterruptQuery.TryInterrupt(tank, interject, maxRangeYalms: 3f)?.Intent.Target);
+        var interrupt = InterruptQuery.TryInterrupt(tank, interject, maxRangeYalms: 3f);
+        Assert.Equal(target, interrupt?.Intent.Target);
+        Assert.True(interrupt?.Intent.AllowInvincibleTarget);
 
         var feint = ReaperActions.Feint;
         var melee = tank with

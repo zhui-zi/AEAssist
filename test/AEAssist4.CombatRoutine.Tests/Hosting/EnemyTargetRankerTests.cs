@@ -77,16 +77,18 @@ public sealed class EnemyTargetRankerTests
         Assert.Equal(new ulong[] { 11 }, provider.ExcludedIds);
     }
 
-    [Fact]
-    public void OnlineInvincibilityExcludesTheBestEnemyFromHardAndAoeTargeting()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExcludedOrInvincibleEnemiesAreSkippedForHardAndAoeTargeting(bool invincible)
     {
-        var frame = Frame([Enemy(11, 1), Enemy(12, 5), Enemy(13, 7)], 11, 12, 13);
+        var frame = Frame([Enemy(11, 1) with { IsInvincible = invincible }, Enemy(12, 5), Enemy(13, 7)], 11, 12, 13);
         frame = frame with { Encounter = frame.Encounter with { DutyState = DutyState.InProgress } };
         var provider = new AoeProvider(11);
         var ranker = new EnemyTargetRanker([]);
 
         Assert.Equal(12UL, ranker.Pick(frame, new(), false, out var advice, provider,
-            excludedTargets: new HashSet<ulong> { 11 })?.ObjectId);
+            excludedTargets: invincible ? null : new HashSet<ulong> { 11 })?.ObjectId);
         Assert.False(advice.IsValid);
         Assert.Equal(new ulong[] { 12, 13 }, provider.CandidateIds);
         Assert.Equal(new ulong[] { 12, 13 }, provider.EnemyIds);
