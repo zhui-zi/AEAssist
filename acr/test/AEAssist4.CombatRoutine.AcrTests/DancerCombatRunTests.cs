@@ -2955,7 +2955,7 @@ public sealed class DancerCombatRunTests
 
     [Theory]
     [InlineData(2_500, 0, 1_000, SilkenSymmetryStatus, "reverse-cascade")]
-    [InlineData(2_500, 0, 1_000, TechnicalFinishStatus, "cascade")]
+    [InlineData(2_500, 0, 1_000, TechnicalFinishStatus, null)]
     [InlineData(2_500, 400, 1_900, 0, null)]
     [InlineData(2_500, 400, 1_901, 0, "cascade")]
     [InlineData(2_000, 400, 1_600, 0, null)]

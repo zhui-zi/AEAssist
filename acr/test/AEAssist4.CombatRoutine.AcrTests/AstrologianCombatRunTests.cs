@@ -419,6 +419,20 @@ public sealed class AstrologianCombatRunTests
     }
 
     [Fact]
+    public void DoesNotDelayDivinationWhenPartyAstrologianHasActiveDivination()
+    {
+        const int allyDivinationExpiresAt = 15_000;
+        var world = World();
+        world.SetStatuses([new StatusSnapshot(world.Player.ObjectId, AstrologianJobFacts.DivinationStatus, 23, allyDivinationExpiresAt, 1)]);
+
+        var run = Run(world, 20_000);
+
+        var div = Assert.Single(run, a => a.ActualId == DivinationId);
+        Assert.True(div.SubmittedAtMs < allyDivinationExpiresAt,
+            $"Divination should not wait for ally Divination; submitted at {div.SubmittedAtMs}ms.");
+    }
+
+    [Fact]
     public void TimelineBurstWindowsGateDivinationAndDotBlacklistSkipsDot()
     {
         var world = World();
