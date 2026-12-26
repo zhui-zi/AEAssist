@@ -11,6 +11,7 @@ public sealed class D13theClyteumEncounterScript : MultiBossEncounterScript
 {
     public const string Key = "d13the_clyteum";
     public const uint MapTerritoryId = 1345u;
+    private const uint ChortDataId = 0x4C3Fu;
 
     public override string DutyKey => Key;
     public override uint TerritoryId => MapTerritoryId;
@@ -18,7 +19,7 @@ public sealed class D13theClyteumEncounterScript : MultiBossEncounterScript
     public D13theClyteumEncounterScript()
     {
         RegisterBoss(new D131EyeOfTheScorpionModule(), [0x4C2Cu]);
-        RegisterBoss(new D132ChortModule(), [0x4C3Fu]);
+        RegisterBoss(new D132ChortModule(), [ChortDataId]);
         RegisterBoss(new D133MalphasModule(), [0x4C28u]);
     }
 
@@ -201,7 +202,21 @@ public sealed class D13theClyteumEncounterScript : MultiBossEncounterScript
 
             public override void Update(in EncounterWorldView world)
             {
-                if (!world.Player.InCombat || Module.CurrentBounds.HalfWidthOrRadius <= SafeRadius)
+                if (!world.Player.InCombat)
+                {
+                    if (_enteredFloor)
+                    {
+                        _enteredFloor = false;
+                        Module.ClearArenaModifier(RingIndex);
+                    }
+
+                    // The ring can remain active while the rest of the party is fighting.
+                    if (world.HasPrimaryBoss && world.PrimaryBoss is { DataId: ChortDataId, InCombat: false })
+                        _ringActive = false;
+                    return;
+                }
+
+                if (Module.CurrentBounds.HalfWidthOrRadius <= SafeRadius)
                     return;
 
                 // Late arrivals need one frame on the full floor before the arena gate can follow a shrink.
